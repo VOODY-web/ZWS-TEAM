@@ -1,0 +1,79 @@
+
+name: Build FF Cache Manager iOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract uploaded project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name '*.zip' | head -n 1)"
+          if [[ -z "$ZIP_FILE" ]]; then
+            echo 'No project ZIP found in the repository root.'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/ios-source"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/ios-source"
+          PROJECT_FILE="$(find "$RUNNER_TEMP/ios-source" -name '*.xcodeproj' -type d | head -n 1)"
+          if [[ -z "$PROJECT_FILE" ]]; then
+            echo 'No .xcodeproj was found inside the ZIP.'
+            exit 1
+          fi
+          echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
+
+      - name: Select Xcode scheme
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -list -json -project "$PROJECT_FILE" > "$RUNNER_TEMP/xcode-list.json"
+          SCHEME="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); s=d["project"]["schemes"]; print(s[0] if s else "")' "$RUNNER_TEMP/xcode-list.json")"
+          if [[ -z "$SCHEME" ]]; then
+            echo 'No Xcode scheme found.'
+            exit 1
+          fi
+          echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+
+      - name: Build unsigned iOS app
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT_FILE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -type d -name '*.app' | head -n 1)"
+          if [[ -z "$APP_PATH" ]]; then
+            echo 'No .app bundle was produced.'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qr "$GITHUB_WORKSPACE/FFCacheManager-unsigned.ipa" Payload)
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FFCacheManager-unsigned-IPA
+          path: FFCacheManager-unsigned.ipa
+          if-no-files-found: error
